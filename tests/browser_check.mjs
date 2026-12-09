@@ -178,6 +178,24 @@ writeFileSync(bigFile, JSON.stringify({ formatVersion: 1, items: bigItems, lastI
 await send("DOM.setFileInputFiles", { nodeId: (await send("DOM.querySelector", { nodeId: (await send("DOM.getDocument")).result.root.nodeId, selector: "#importFile" })).result.nodeId, files: [bigFile] });
 await sleep(1500);
 check("1MB超のバックアップも復元できる", (await evalJs(`JSON.parse(localStorage.getItem(${KEY})).items.length`)) === 3000);
+
+// 点検モードと編集モード・進み具合（2026-12-09 UX見直しR7）
+await reset();
+const visible = (sel) => evalJs(`(()=>{const e=document.querySelector(${JSON.stringify(sel)});return !!e && e.offsetParent!==null})()`);
+check("最初は点検モードで削除ボタン・入力欄・追加フォームを隠す", !(await visible("#itemList .del")) && !(await visible("#itemList .name")) && !(await visible("#addCard")) && (await visible("#itemList .name-view")));
+check("進み具合 0/18", (await evalJs("document.getElementById('progress').textContent")).includes("0 / 18"));
+await evalJs("document.querySelector('#itemList .name-view').click();true");
+check("点検モードは行のタップでチェックされる", await evalJs("document.querySelector('#itemList .item input[type=checkbox]').checked"));
+check("進み具合が1/18に増える", (await evalJs("document.getElementById('progress').textContent")).includes("1 / 18"));
+check("チェックは保存される", await evalJs(`JSON.parse(localStorage.getItem(${KEY})).items[0].checked===true`));
+await evalJs("document.querySelectorAll('#itemList .item input[type=checkbox]').forEach(c=>{if(!c.checked)c.click()});true");
+check("全部チェックで完了の案内", (await evalJs("document.getElementById('progress').textContent")).includes("すべて入っています"));
+await evalJs("document.getElementById('modeBtn').click();true");
+check("編集モードで削除ボタン・入力欄・追加フォームを出す", (await visible("#itemList .del")) && (await visible("#itemList .name")) && (await visible("#addCard")) && !(await visible("#itemList .name-view")));
+await evalJs("document.querySelector('#itemList .item-body').click();true");
+check("編集モードでは行のタップでチェックが外れない", await evalJs("document.querySelector('#itemList .item input[type=checkbox]').checked"));
+await evalJs("document.getElementById('modeBtn').click();true");
+check("編集を終えると点検モードに戻る", !(await visible("#itemList .del")) && (await evalJs("document.getElementById('modeBtn').textContent")) === "項目を編集する");
 } finally {
   try { ws.close(); } catch {}
   edge.kill();

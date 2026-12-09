@@ -208,6 +208,43 @@
     color: var(--muted);
     margin: 8px 0 0;
   }
+  /* 点検モード（既定）と編集モード。点検中は誤タップしやすい入力欄・削除ボタンを隠す（2026-12-09 UX見直しR7） */
+  .name-view {
+    font-weight: 600;
+    padding: 4px 2px;
+    word-break: break-word;
+  }
+  .qty-view {
+    font-weight: normal;
+    color: var(--muted);
+    font-size: 14px;
+    margin-left: 6px;
+  }
+  body.mode-check .name,
+  body.mode-check .qty,
+  body.mode-check .expiry-label,
+  body.mode-check .expiry,
+  body.mode-check .del,
+  body.mode-check .expiry-status.none { display: none; }
+  body.mode-check .item { cursor: pointer; }
+  body.mode-edit .name-view { display: none; }
+  /* 編集モードでは入力欄だと分かるように枠を付ける */
+  body.mode-edit .name,
+  body.mode-edit .qty { border-color: var(--border); border-radius: 6px; }
+  #addCard.hidden { display: none; }
+  .list-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .list-head .section-title { margin: 0; }
+  #progress {
+    font-size: 14px;
+    font-weight: 600;
+    margin-top: 4px;
+  }
+  #progress.done { color: #15803d; }
   footer {
     max-width: 520px;
     margin: 0 auto;
@@ -217,23 +254,27 @@
   }
 </style>
 </head>
-<body>
+<body class="mode-check">
 
 <header>
   <h1>防災持ち出し袋チェックリスト</h1>
   <div id="lastInspection">読み込み中...</div>
+  <div id="progress"></div>
 </header>
 
 <main>
   <div id="bannerArea"></div>
 
   <div class="card">
-    <p class="section-title">持ち物リスト</p>
-    <p class="hint">持ち出し袋に実際に入っていることを確認できたらチェックを付けてください。</p>
+    <div class="list-head">
+      <p class="section-title">持ち物リスト</p>
+      <button class="secondary" id="modeBtn">項目を編集する</button>
+    </div>
+    <p class="hint" id="listHint">持ち出し袋に実際に入っていることを確認できたら、行をタップしてチェックを付けてください。</p>
     <div id="itemList"></div>
   </div>
 
-  <div class="card">
+  <div class="card hidden" id="addCard">
     <p class="section-title">項目を追加</p>
     <form id="addForm">
       <input type="text" name="name" placeholder="持ち物名（例: 乾電池）" maxlength="200" required>
@@ -574,10 +615,40 @@
       " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
   }
 
+  // 点検モード（false）と編集モード（true）。保存はしない（開くたびに点検モードから）
+  var editMode = false;
+
+  function applyMode() {
+    document.body.className = editMode ? "mode-edit" : "mode-check";
+    document.getElementById("modeBtn").textContent = editMode ? "編集を終える" : "項目を編集する";
+    document.getElementById("listHint").textContent = editMode
+      ? "名前・個数・消費期限を直接書き換えられます。✕で削除します。終わったら「編集を終える」を押してください。"
+      : "持ち出し袋に実際に入っていることを確認できたら、行をタップしてチェックを付けてください。";
+    // 項目が1つも無いときは、追加フォームを点検モードでも出す
+    var showAdd = editMode || state.items.length === 0;
+    document.getElementById("addCard").className = "card" + (showAdd ? "" : " hidden");
+  }
+
+  function renderProgress() {
+    var el = document.getElementById("progress");
+    var total = state.items.length;
+    var done = state.items.filter(function (it) { return it.checked; }).length;
+    if (total === 0) { el.textContent = ""; el.className = ""; return; }
+    if (done === total) {
+      el.textContent = "確認済み " + done + " / " + total + "　すべて入っています。下の「点検完了にする」を押してください";
+      el.className = "done";
+    } else {
+      el.textContent = "確認済み " + done + " / " + total;
+      el.className = "";
+    }
+  }
+
   function render() {
     renderedDay = today().getTime();
     document.getElementById("lastInspection").textContent =
       "前回点検完了: " + formatDateTime(state.lastInspectionAt);
+    applyMode();
+    renderProgress();
 
     var list = document.getElementById("itemList");
     list.innerHTML = "";
@@ -602,11 +673,29 @@
         item.checked = checkbox.checked;
         row.className = "item" + (item.checked ? " checked" : "");
         save();
+        renderProgress();
       };
       row.appendChild(checkbox);
+      // 点検モードでは行のどこをタップしてもチェックが切り替わる
+      row.onclick = function (e) {
+        if (editMode || e.target === checkbox) return;
+        checkbox.click();
+      };
 
       var body = document.createElement("div");
       body.className = "item-body";
+
+      // 点検モード用の表示（名前は途中で切れず折り返す）
+      var view = document.createElement("div");
+      view.className = "name-view";
+      view.textContent = item.name;
+      if (item.qty) {
+        var qtyView = document.createElement("span");
+        qtyView.className = "qty-view";
+        qtyView.textContent = item.qty;
+        view.appendChild(qtyView);
+      }
+      body.appendChild(view);
 
       var row1 = document.createElement("div");
       row1.className = "item-row1";
@@ -678,7 +767,7 @@
 
       var status = expiryStatus(item.expiry);
       var statusSpan = document.createElement("span");
-      statusSpan.className = "expiry-status" + (status.cls ? " " + status.cls : "");
+      statusSpan.className = "expiry-status" + (status.cls ? " " + status.cls : "") + (item.expiry ? "" : " none");
       statusSpan.textContent = status.text;
       row2.appendChild(statusSpan);
 
@@ -703,6 +792,11 @@
   function init() {
     state = load();
     render();
+
+    document.getElementById("modeBtn").addEventListener("click", function () {
+      editMode = !editMode;
+      render();
+    });
 
     document.getElementById("addForm").addEventListener("submit", function (e) {
       e.preventDefault();
