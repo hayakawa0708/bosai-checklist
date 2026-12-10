@@ -203,6 +203,12 @@
     color: var(--muted);
     margin: 0 0 8px;
   }
+  .hint.warn { color: #b45309; font-weight: 600; }
+  a.calendar-link {
+    display: inline-block;
+    margin-top: 8px;
+    font-size: 14px;
+  }
   .hint {
     font-size: 12px;
     color: var(--muted);
@@ -291,6 +297,8 @@
     <p class="section-title">点検</p>
     <button id="finishBtn">点検完了にする</button>
     <p class="hint">押すと、全項目のチェックマークが外れます（持ち物は削除されません）。最終点検日時が更新されます。</p>
+    <p class="hint" id="nextInspection"></p>
+    <a class="calendar-link" id="calendarLink" target="_blank" rel="noopener">次回の点検をGoogleカレンダーに登録</a>
   </div>
 
   <div class="card">
@@ -300,6 +308,7 @@
       <button class="secondary" id="importBtn">JSONから復元する</button>
       <input type="file" id="importFile" accept="application/json,.json" style="display:none">
     </div>
+    <p class="hint" id="lastExport"></p>
   </div>
 </main>
 
@@ -314,6 +323,9 @@
   var STORAGE_KEY = "bosaiChecklist_v1";
   var FORMAT_VERSION = 1;
   var WARN_DAYS = 30;
+  // 次回点検の目安（前回点検から何か月後か）と、書き出しを促す日数（2026-12-10 UX再点検6）
+  var INSPECTION_INTERVAL_MONTHS = 6;
+  var EXPORT_WARN_DAYS = 180;
 
   var MIN_YEAR = 2000;
   var MAX_YEAR = 2999;
@@ -374,7 +386,8 @@
       items: defaultItems.map(function (it) {
         return { id: it.id, name: it.name, qty: it.qty, expiry: it.expiry, checked: it.checked };
       }),
-      lastInspectionAt: null
+      lastInspectionAt: null,
+      lastExportAt: null
     };
   }
 
@@ -400,6 +413,7 @@
     if (obj.formatVersion !== FORMAT_VERSION) return false;
     if (!Array.isArray(obj.items)) return false;
     if (!isValidInspectionAt(obj.lastInspectionAt)) return false;
+    if (!isValidInspectionAt(obj.lastExportAt)) return false;  // 最後に書き出した日時（無い・nullも可）
     // Setを使い、IDが "__proto__" 等でも正しく重複判定する
     var seenIds = new Set();
     for (var i = 0; i < obj.items.length; i++) {
@@ -418,7 +432,8 @@
       items: obj.items.map(function (it) {
         return { id: it.id, name: it.name, qty: it.qty, expiry: it.expiry, checked: it.checked };
       }),
-      lastInspectionAt: typeof obj.lastInspectionAt === "string" ? obj.lastInspectionAt : null
+      lastInspectionAt: typeof obj.lastInspectionAt === "string" ? obj.lastInspectionAt : null,
+      lastExportAt: typeof obj.lastExportAt === "string" ? obj.lastExportAt : null
     };
   }
 
@@ -615,6 +630,45 @@
       " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
   }
 
+  function ymd(d) {
+    return d.getFullYear() + "/" + pad(d.getMonth() + 1) + "/" + pad(d.getDate());
+  }
+
+  // 次回点検の目安：前回点検（未点検なら今日）から6か月後。月末は翌月へずらさずその月の末日にする
+  function nextInspectionDate() {
+    var base = state.lastInspectionAt ? new Date(state.lastInspectionAt) : new Date();
+    if (isNaN(base.getTime())) base = new Date();
+    var y = base.getFullYear(), m = base.getMonth() + INSPECTION_INTERVAL_MONTHS, day = base.getDate();
+    var lastDay = new Date(y, m + 1, 0).getDate();
+    return new Date(y, m, Math.min(day, lastDay));
+  }
+
+  function renderReminders() {
+    var next = nextInspectionDate();
+    document.getElementById("nextInspection").textContent =
+      "次回点検の目安: " + ymd(next) + "（" + (state.lastInspectionAt ? "前回点検" : "今日") + "から" + INSPECTION_INTERVAL_MONTHS + "か月後）";
+    var end = new Date(next.getFullYear(), next.getMonth(), next.getDate() + 1);
+    var compact = function (d) { return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()); };
+    // Googleカレンダーの予定作成画面を開くだけ（このページからは何も送らない。終日の予定）
+    document.getElementById("calendarLink").href =
+      "https://calendar.google.com/calendar/render?action=TEMPLATE" +
+      "&text=" + encodeURIComponent("防災持ち出し袋の点検") +
+      "&dates=" + compact(next) + "/" + compact(end) +
+      "&details=" + encodeURIComponent("持ち出し袋のQRコードからチェックリストを開いて点検する。点検後は「JSONで書き出す」でバックアップ。");
+
+    var el = document.getElementById("lastExport");
+    if (!state.lastExportAt) {
+      el.textContent = "まだ一度も書き出していません。この端末が壊れると記録が消えるので、一度書き出しておくと安心です。";
+      el.className = "hint warn";
+      return;
+    }
+    var exported = new Date(state.lastExportAt);
+    var days = Math.floor((today().getTime() - new Date(exported.getFullYear(), exported.getMonth(), exported.getDate()).getTime()) / 86400000);
+    el.textContent = "最後の書き出し: " + ymd(exported) + "（" + (days <= 0 ? "今日" : days + "日前") + "）" +
+      (days > EXPORT_WARN_DAYS ? "。半年以上たっています。点検のついでに書き出しておきましょう" : "");
+    el.className = days > EXPORT_WARN_DAYS ? "hint warn" : "hint";
+  }
+
   // 点検モード（false）と編集モード（true）。保存はしない（開くたびに点検モードから）
   var editMode = false;
 
@@ -647,6 +701,7 @@
     renderedDay = today().getTime();
     document.getElementById("lastInspection").textContent =
       "前回点検完了: " + formatDateTime(state.lastInspectionAt);
+    renderReminders();
     applyMode();
     renderProgress();
 
@@ -841,6 +896,10 @@
     });
 
     document.getElementById("exportBtn").addEventListener("click", function () {
+      // 書き出した日時を記録してから書き出す（ファイルにも同じ日時が入る）。保存できなくても書き出しは行う
+      state.lastExportAt = new Date().toISOString();
+      if (save() === "conflict") return;  // 別の画面の最新内容に置き換わった。もう一度押してもらう
+      render();
       var data = JSON.stringify(state, null, 2);
       var blob = new Blob([data], { type: "application/json" });
       var url = URL.createObjectURL(blob);

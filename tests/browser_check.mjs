@@ -196,6 +196,22 @@ await evalJs("document.querySelector('#itemList .item-body').click();true");
 check("編集モードでは行のタップでチェックが外れない", await evalJs("document.querySelector('#itemList .item input[type=checkbox]').checked"));
 await evalJs("document.getElementById('modeBtn').click();true");
 check("編集を終えると点検モードに戻る", !(await visible("#itemList .del")) && (await evalJs("document.getElementById('modeBtn').textContent")) === "項目を編集する");
+
+// 最後の書き出し・次回点検のカレンダー登録（2026-12-10 UX再点検6）
+await reset();
+check("未書き出しの案内", (await evalJs("document.getElementById('lastExport').textContent")).includes("まだ一度も書き出していません"));
+await evalJs(`localStorage.setItem(${KEY},JSON.stringify({formatVersion:1,items:[],lastInspectionAt:'2026-08-31T03:00:00.000Z'}));true`);
+await nav(); await stub();
+check("次回点検は前回の6か月後（月末は末日）", (await evalJs("document.getElementById('nextInspection').textContent")).includes("2027/02/28"));
+check("カレンダーの終日予定リンク", (await evalJs("document.getElementById('calendarLink').href")).includes("dates=20270228/20270301"));
+await evalJs("URL.createObjectURL=()=>'blob:x';URL.revokeObjectURL=()=>{};HTMLAnchorElement.prototype.click=function(){};document.getElementById('exportBtn').click();true");
+check("書き出すと日時を保存し「今日」と表示", (await evalJs(`typeof JSON.parse(localStorage.getItem(${KEY})).lastExportAt==='string'`)) && (await evalJs("document.getElementById('lastExport').textContent")).includes("今日"));
+await evalJs(`(()=>{const s=JSON.parse(localStorage.getItem(${KEY}));s.lastExportAt='2026-01-01T00:00:00.000Z';localStorage.setItem(${KEY},JSON.stringify(s));return true})()`);
+await nav(); await stub();
+check("半年以上前の書き出しは目立たせる", await evalJs("document.getElementById('lastExport').className.includes('warn') && document.getElementById('lastExport').textContent.includes('半年以上')"));
+await evalJs(`localStorage.setItem(${KEY},JSON.stringify({formatVersion:1,items:[],lastInspectionAt:null,lastExportAt:'not-a-date'}));true`);
+await nav(); await stub();
+check("書き出し日時が壊れたデータは上書きしない", (await evalJs(`JSON.parse(localStorage.getItem(${KEY})).lastExportAt`)) === "not-a-date" && (await evalJs("document.querySelectorAll('.banner.error').length")) >= 1);
 } finally {
   try { ws.close(); } catch {}
   edge.kill();
